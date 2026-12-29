@@ -16,10 +16,13 @@ median, giving disproportionately better accuracy at extreme quantiles
 centroids sorted by mean and, whenever the count exceeds a fixed
 `compression` bound, repeatedly merges the adjacent pair of centroids with
 the smallest gap between means (weighted-averaging the mean, summing the
-weight) until back at the bound. It is correct and reasonably accurate for
-interior quantiles, but does **not** carry the paper's extra accuracy
-guarantee at extreme quantiles -- reach for a full implementation if you
-need rigorous p99/p999 accuracy.
+weight) until back at the bound. It is reasonably accurate for interior
+quantiles of evenly spread data. Merging puts **no limit on a centroid's
+weight**, though: when the data is much denser in one region than in another,
+a single centroid can absorb most of the samples, and interior quantiles --
+the median included -- can be far off. It also does **not** carry the paper's
+extra accuracy guarantee at extreme quantiles. Reach for a full implementation
+if your data is heavily skewed or you need rigorous p99/p999 accuracy.
 
 `quantile` always returns exactly the true minimum ever added at `p = 0.0`
 and exactly the true maximum ever added at `p = 1.0` (both are tracked as
@@ -41,6 +44,7 @@ sig
 
   val add         : t -> real -> t              (* weight 1.0 *)
   val addWeighted : t -> real -> real -> t       (* value, weight >= 0.0 *)
+                         (* both raise Fail on a NaN or infinite argument *)
 
   val quantile : t -> real -> real  (* p in [0.0,1.0]; raises Fail otherwise or if empty *)
   val median   : t -> real          (* = quantile t 0.5 *)
@@ -102,8 +106,9 @@ vector):
 
 Because this is the simplified merge-on-overflow variant (not the full
 scale-function digest), do not rely on it for accurate extreme-quantile
-(p99/p999) estimation with heavy compression -- interior quantiles with
-modest compression are where it is accurate.
+(p99/p999) estimation with heavy compression, or for any quantile of heavily
+skewed data -- interior quantiles of evenly spread data with modest
+compression are where it is accurate.
 
 ## Build & test
 
@@ -142,20 +147,21 @@ examples/
   demo.sml       default-compression and heavily-compressed digest walkthrough
 test/
   harness.sml    shared assertion harness
-  test.sml       structural, accuracy, and compression-bound vectors (37 checks)
+  test.sml       structural, accuracy, and compression-bound vectors (48 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-37 deterministic checks: a digest of one repeated value returns that value
+48 deterministic checks: a digest of one repeated value returns that value
 exactly at every quantile (including the median); an empty digest has
 count/size 0 and raises on `quantile`; a digest over `0.0 .. 100.0` (101
 points) matches the true min/max exactly and the true median/p25/p75 within
 +/-5, plus monotonicity of `quantile` across `p`; `addWeighted` weight
 handling (including the weight-0 no-op and negative-weight rejection);
-`quantile`/`make` domain-error checks; and a heavily-compressed digest (500
+`quantile`/`make` domain-error checks; rejection of NaN and infinite input;
+merged means and quantiles staying inside the true min/max; and a heavily-compressed digest (500
 points into 20 centroids) whose size never exceeds its bound while still
 matching true min/max exactly and the median within +/-30. Run
 `make all-tests` to verify identical output under both compilers.

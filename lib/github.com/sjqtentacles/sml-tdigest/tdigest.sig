@@ -13,11 +13,14 @@
    centroids sorted by mean and, whenever the count exceeds a fixed
    `compression` bound, repeatedly merges the adjacent pair of centroids
    with the smallest gap between means (weighted-averaging mean and summing
-   weight) until back at the bound. It is correct and reasonably accurate
-   for interior quantiles (the property this library's tests check), but
-   does NOT have the paper's extra accuracy guarantee at extreme quantiles.
-   Users needing rigorous p99/p999 accuracy should reach for a full
-   implementation instead.
+   weight) until back at the bound. It is reasonably accurate for interior
+   quantiles of evenly spread data (the property this library's tests check),
+   but merging puts NO limit on a centroid's weight: when the data is much
+   denser in one region than in another, a single centroid can absorb most of
+   the samples and interior quantiles, the median included, can be far off.
+   It also does NOT have the paper's extra accuracy guarantee at extreme
+   quantiles. Users needing accuracy on skewed data or at p99/p999 should
+   reach for a full implementation instead.
 
    `quantile` always returns exactly the true minimum ever added at p=0.0
    and exactly the true maximum ever added at p=1.0 (both are tracked
@@ -40,7 +43,10 @@ sig
   val make : int -> t
 
   val add         : t -> real -> t              (* weight 1.0 *)
-  val addWeighted : t -> real -> real -> t       (* value, weight >= 0.0; raises Fail if weight < 0.0 *)
+  (* value, weight >= 0.0. Both raise Fail if the value is NaN or infinite;
+     addWeighted also if the weight is negative, NaN or infinite, or would
+     make the total weight infinite. *)
+  val addWeighted : t -> real -> real -> t
 
   (* quantile t p: estimated value at quantile p, p in [0.0, 1.0].
      Raises Fail if p is outside [0.0, 1.0], NaN, or the digest is empty. *)

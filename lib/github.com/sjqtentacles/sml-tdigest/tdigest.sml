@@ -47,11 +47,16 @@ struct
         in go (1, 0, d0, ds) end
     | argminIndex [] = raise Fail "Tdigest: argminIndex on empty gap list"
 
+  (* v limited to [lo, hi]. *)
+  fun clamp (lo, hi, v) = if v < lo then lo else if v > hi then hi else v
+
   (* merge the centroid at index idx with the one immediately after it,
-     weighted-averaging the mean and summing the weight. *)
+     weighted-averaging the mean and summing the weight. The weights are
+     scaled first so that no product overflows, and rounding is kept from
+     moving the mean outside [m1, m2]. *)
   fun mergeAt (0, (m1, w1) :: (m2, w2) :: rest) =
         let val w = w1 + w2
-        in (((m1 * w1) + (m2 * w2)) / w, w) :: rest end
+        in (clamp (m1, m2, m1 * (w1 / w) + m2 * (w2 / w)), w) :: rest end
     | mergeAt (n, c :: cs) = c :: mergeAt (n - 1, cs)
     | mergeAt (_, _) = raise Fail "Tdigest: internal mergeAt index out of range"
 
@@ -63,8 +68,12 @@ struct
       | gs => compressTo (comp, mergeAt (argminIndex gs, cs))
 
   fun addWeighted (t as { compression = comp, centroids, total, minV, maxV }) v w =
-    if w < 0.0 then raise Fail "Tdigest.addWeighted: negative weight"
+    if not (Real.isFinite v) then raise Fail "Tdigest.addWeighted: value is not finite"
+    else if not (Real.isFinite w) then raise Fail "Tdigest.addWeighted: weight is not finite"
+    else if w < 0.0 then raise Fail "Tdigest.addWeighted: negative weight"
     else if Real.== (w, 0.0) then t
+    else if not (Real.isFinite (total + w)) then
+      raise Fail "Tdigest.addWeighted: total weight is not finite"
     else
       let
         val centroids' = compressTo (comp, insert ((v, w), centroids))
@@ -91,7 +100,14 @@ struct
         if target <= r0 then v0
         else if target <= r1 then
           (if Real.== (r1, r0) then v0
-           else v0 + (target - r0) / (r1 - r0) * (v1 - v0))
+           else
+             let
+               val f = (target - r0) / (r1 - r0)
+               val d = v1 - v0
+               (* v1 - v0 overflows when the two are huge with opposite signs *)
+               val v = if Real.isFinite d then v0 + f * d
+                       else v0 * (1.0 - f) + v1 * f
+             in clamp (v0, v1, v) end)
         else interp target pts
     | interp _ [ (_, v0) ] = v0
     | interp _ [] = raise Fail "Tdigest.quantile: internal: no boundary points"
@@ -106,7 +122,11 @@ struct
         val minv = valOf minV
         val maxv = valOf maxV
         val pts = boundaryPoints (centroids, total, minv, maxv)
-      in interp (p * total) pts end
+      in
+        if p <= 0.0 then minv
+        else if p >= 1.0 then maxv
+        else interp (p * total) pts
+      end
 
   fun median t = quantile t 0.5
 

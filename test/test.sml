@@ -89,6 +89,34 @@ struct
 
       val () = checkRaises "make with compression 0 raises" (fn () => T.make 0)
       val () = checkRaises "make with negative compression raises" (fn () => T.make ~5)
+
+      (* ------------------- rounding and overflow -------------------- *)
+      val () = section "quantile stays inside [min, max]"
+      fun ofList c vs = List.foldl (fn (x, t) => T.add t x) (T.make c) vs
+      fun inside (lo, hi) t =
+        List.all (fn i => let val q = T.quantile t (real i / 100.0)
+                          in q >= lo andalso q <= hi end) (List.tabulate (101, fn i => i))
+      val tenths = ofList 1 [0.1, 0.1, 0.1]
+      val () = check "repeated 0.1 merged: every quantile is 0.1" (inside (0.1, 0.1) tenths)
+      val big = ofList 1 [1E308, 1E308]
+      val () = check "merging 1E308 twice does not overflow" (inside (1E308, 1E308) big)
+      val () = check "quantile between ~1E308 and 1E308 does not overflow"
+                 (inside (~1E308, 1E308) (ofList 5 [~1E308, 1E308]))
+      val neg = ofList 1 [~3.1, ~0.9]
+      val () = check "quantile 1.0 is the exact max" (Real.== (T.quantile neg 1.0, ~0.9))
+      val () = check "quantile 0.0 is the exact min" (Real.== (T.quantile neg 0.0, ~3.1))
+
+      (* ------------------- non-finite input ------------------------- *)
+      val () = section "non-finite values and weights are rejected"
+      val inf = 1.0 / 0.0
+      val nan = inf - inf
+      val () = checkRaises "add NaN raises" (fn () => T.add T.empty nan)
+      val () = checkRaises "add infinity raises" (fn () => T.add T.empty inf)
+      val () = checkRaises "add ~infinity raises" (fn () => T.add T.empty (~inf))
+      val () = checkRaises "NaN weight raises" (fn () => T.addWeighted T.empty 1.0 nan)
+      val () = checkRaises "infinite weight raises" (fn () => T.addWeighted T.empty 1.0 inf)
+      val () = checkRaises "total weight overflow raises"
+                 (fn () => T.addWeighted (T.addWeighted T.empty 1.0 1E308) 2.0 1E308)
     in
       Harness.run ()
     end
