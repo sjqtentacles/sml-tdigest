@@ -3,24 +3,23 @@
    t-digest: an approximate quantile sketch over a stream of reals, in pure
    Standard ML.
 
-   IMPLEMENTATION NOTE: this is a SIMPLIFIED "merging digest" variant, not
-   the full asymptotically-optimal t-digest of Dunning's paper "Computing
-   Extremely Accurate Quantiles Using t-Digests". The full algorithm drives
-   centroid merging with a scale function `k(q)` that packs many small
-   centroids near the tails (q near 0 or 1) and few large centroids near the
-   median, giving disproportionately better accuracy at extreme quantiles
-   (p99, p999). This variant instead keeps a plain list of (mean, weight)
-   centroids sorted by mean and, whenever the count exceeds a fixed
-   `compression` bound, repeatedly merges the adjacent pair of centroids
-   with the smallest gap between means (weighted-averaging mean and summing
-   weight) until back at the bound. It is reasonably accurate for interior
-   quantiles of evenly spread data (the property this library's tests check),
-   but merging puts NO limit on a centroid's weight: when the data is much
-   denser in one region than in another, a single centroid can absorb most of
-   the samples and interior quantiles, the median included, can be far off.
-   It also does NOT have the paper's extra accuracy guarantee at extreme
-   quantiles. Users needing accuracy on skewed data or at p99/p999 should
-   reach for a full implementation instead.
+   This is the MERGING t-digest of Dunning and Ertl, "Computing Extremely
+   Accurate Quantiles Using t-Digests". Samples are buffered; when the buffer
+   is full it is sorted together with the existing (mean, weight) centroids,
+   and one pass over the result merges neighbours as long as the merged
+   centroid spans at most 1 unit of the scale function
+       k1 (q) = compression / (2 pi) * asin (2 q - 1).
+   This limits a centroid at quantile q to a share of about
+   2 pi / compression * sqrt (q (1 - q)) of the total weight, whatever the
+   values look like: small near the tails, largest at the median.
+
+   ACCURACY is a matter of RANK, not of value: the estimate for p is close to
+   the exact quantile of some p' near p. On skewed data a small rank error can
+   still be a large difference in value. A digest holding at most
+   `compression` samples has merged nothing. Measured rank errors are in the
+   README; they are measurements, not a proven bound. Around values repeated
+   many times the estimate may fall between two of them, and a compression
+   below about 50 is coarse.
 
    `quantile` always returns exactly the true minimum ever added at p=0.0
    and exactly the true maximum ever added at p=1.0 (both are tracked
@@ -39,7 +38,8 @@ sig
   val empty : t
 
   (* make compression: an empty digest that never retains more than
-     `compression` centroids. Raises Subscript if compression < 1. *)
+     `compression` centroids (besides a buffer of fewer than 5 * compression
+     recent samples). Raises Subscript if compression < 1. *)
   val make : int -> t
 
   val add         : t -> real -> t              (* weight 1.0 *)
@@ -53,7 +53,11 @@ sig
   val quantile : t -> real -> real
   val median   : t -> real                       (* = quantile t 0.5 *)
 
+  (* merge (a, b): a digest of everything added to a and to b, with the
+     compression of a. Raises Fail if the total weight would be infinite. *)
+  val merge : t * t -> t
+
   val count       : t -> real                    (* total weight added so far *)
-  val size        : t -> int                     (* number of centroids currently retained *)
+  val size        : t -> int                     (* number of centroids, buffered samples merged in *)
   val compression : t -> int                     (* the max-centroid-count this digest enforces *)
 end

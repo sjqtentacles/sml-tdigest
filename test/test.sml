@@ -1,6 +1,5 @@
-(* Tests for sml-tdigest: a simplified "merging digest" approximate quantile
-   sketch (see the note in tdigest.sig -- this is NOT the full paper
-   algorithm). Reference quantiles are computed by hand from sorted plain
+(* Tests for sml-tdigest: a merging t-digest with the k1 scale function (see
+   the note in tdigest.sig). Reference quantiles are computed by hand from sorted plain
    lists, never from a third-party numeric vector; tolerances are generous
    (this is an approximate structure) but tight enough to catch a genuinely
    broken implementation. NEVER print a real via Real.toString: use fmtR. *)
@@ -117,6 +116,127 @@ struct
       val () = checkRaises "infinite weight raises" (fn () => T.addWeighted T.empty 1.0 inf)
       val () = checkRaises "total weight overflow raises"
                  (fn () => T.addWeighted (T.addWeighted T.empty 1.0 1E308) 2.0 1E308)
+
+      (* ------------------- rank error ------------------------------- *)
+      (* Park-Miller generator in Schrage's form: every step fits in 32 bits. *)
+      val seed = ref 1
+      fun next () =
+        let
+          val h = !seed div 127773 and l = !seed mod 127773
+          val s = 16807 * l - 2836 * h
+        in seed := (if s > 0 then s else s + 2147483647); !seed end
+      fun unif () = real (next ()) / 2147483647.0
+      fun normal () = Math.sqrt (~2.0 * Math.ln (unif ())) * Math.cos (2.0 * Math.pi * unif ())
+      fun sample n f = List.tabulate (n, fn _ => f ())
+
+      fun sorted [] = []
+        | sorted [x] = [x : real]
+        | sorted xs =
+            let
+              fun split (a :: b :: r, l, m) = split (r, a :: l, b :: m)
+                | split (r, l, m) = (r @ l, m)
+              fun join ([], b, acc) = List.revAppend (acc, b)
+                | join (a, [], acc) = List.revAppend (acc, a)
+                | join (x :: a, y :: b, acc) =
+                    if x <= y then join (a, y :: b, x :: acc) else join (x :: a, b, y :: acc)
+              val (l, m) = split (xs, [], [])
+            in join (sorted l, sorted m, []) end
+
+      (* the worst distance, over p = 0.001 .. 0.999, from p to the interval
+         [share of samples < x, share of samples <= x], x = quantile t p *)
+      fun worstRankError xs t =
+        let
+          val v = Vector.fromList (sorted xs)
+          val n = Vector.length v
+          fun share below =
+            let fun go (lo, hi) =
+                  if lo >= hi then real lo / real n
+                  else let val mid = (lo + hi) div 2
+                       in if below (Vector.sub (v, mid)) then go (mid + 1, hi) else go (lo, mid) end
+            in go (0, n) end
+          fun err p =
+            let
+              val x = T.quantile t p
+              val lo = share (fn y => y < x) and hi = share (fn y => y <= x)
+            in Real.max (0.0, Real.max (lo - p, p - hi)) end
+        in List.foldl (fn (i, m) => Real.max (m, err (real i / 1000.0))) 0.0
+                      (List.tabulate (999, fn i => i + 1)) end
+
+      val n = 5000
+      val uniform = sample n unif
+      val logNormal = sample n (fn () => Math.exp (3.0 * normal ()))
+      val steep = List.tabulate (2000, fn i => Math.pow (1.0001, real i * real i / 10.0))
+      (* name, samples, largest rank error allowed at compression 100 *)
+      val datasets =
+        [ ("uniform", uniform, 0.01),
+          ("normal", sample n normal, 0.01),
+          ("exponential", sample n (fn () => ~ (Math.ln (unif ()))), 0.01),
+          ("log-normal", logNormal, 0.01),
+          ("heavy-tailed (Pareto 0.5)",
+           sample n (fn () => let val x = unif () in 1.0 / (x * x) end), 0.01),
+          ("sorted uniform", sorted uniform, 0.01),
+          ("reversed uniform", rev (sorted uniform), 0.01),
+          ("sorted log-normal", sorted logNormal, 0.01),
+          ("reversed log-normal", rev (sorted logNormal), 0.01),
+          ("1.0001^(i^2/10)", steep, 0.015),
+          ("2000/(2000-i)", List.tabulate (2000, fn i => 2000.0 / real (2000 - i)), 0.015),
+          ("10 distinct values", sample n (fn () => real (next () mod 10)), 0.08),
+          ("90% zeros", sample n (fn () => if unif () < 0.9 then 0.0 else unif ()), 0.08) ]
+
+      val () = section "rank error, compression 100"
+      val () =
+        List.app
+          (fn (name, xs, tol) =>
+             let val t = ofList 100 xs
+             in
+               check (name ^ ": rank error") (worstRankError xs t <= tol);
+               check (name ^ ": size within compression") (T.size t <= 100)
+             end)
+          datasets
+      (* true median 2.2E4; closest-gap merging answered 4.6E13 *)
+      val () = check "skewed median is of the right magnitude"
+                 (let val m = T.median (ofList 100 steep) in m > 2.0E4 andalso m < 2.5E4 end)
+
+      val () = section "lossless up to `compression` samples"
+      val few = List.tabulate (128, fn i => Math.pow (2.0, real ((i * 37) mod 128)))
+      val fewT = ofList 128 few
+      val () = checkInt "128 samples kept apart" (128, T.size fewT)
+      val () = check "each sample is found at its own rank"
+                 (List.all (fn i => Real.== (T.quantile fewT ((real i + 0.5) / 128.0),
+                                             Math.pow (2.0, real i)))
+                    [0, 1, 31, 63, 64, 90, 126, 127])
+      val () = checkInt "size at the smallest compression" (1, T.size (ofList 1 uniform))
+      val () = check "size within an odd compression" (T.size (ofList 7 uniform) <= 7)
+
+      (* ------------------- merge ------------------------------------ *)
+      val () = section "merge"
+      fun parts k xs =      (* k interleaved parts *)
+        List.tabulate (k, fn j =>
+          #2 (List.foldl (fn (x, (i, acc)) => (i + 1, if i mod k = j then x :: acc else acc))
+                         (0, []) xs))
+      fun mergeAll ts = List.foldl (fn (t, acc) => T.merge (acc, t)) T.empty ts
+      val () =
+        List.app
+          (fn (name, xs, tol) =>
+             let val t = mergeAll (List.map (ofList 100) (parts 10 xs))
+             in
+               check (name ^ ": rank error of 10 merged digests") (worstRankError xs t <= tol);
+               check (name ^ ": merged count and size")
+                     (Real.== (T.count t, real (length xs)) andalso T.size t <= 100)
+             end)
+          datasets
+      val left = ofList 100 [5.0, 1.0, 3.0] and right = ofList 20 [4.0, ~2.0]
+      val lr = T.merge (left, right)
+      val () = checkReal "merged minimum" (~2.0, T.quantile lr 0.0)
+      val () = checkReal "merged median" (3.0, T.median lr)
+      val () = checkReal "merged maximum" (5.0, T.quantile lr 1.0)
+      val () = checkInt "compression of the first" (100, T.compression lr)
+      val () = checkInt "compression of an empty first" (7, T.compression (T.merge (T.make 7, left)))
+      val () = checkReal "empty first keeps the samples" (3.0, T.median (T.merge (T.make 7, left)))
+      val () = checkReal "empty second changes nothing" (3.0, T.median (T.merge (left, T.make 7)))
+      val () = checkReal "two empty digests" (0.0, T.count (T.merge (T.empty, T.empty)))
+      val () = checkRaises "merged weight overflow raises"
+                 (fn () => T.merge (T.addWeighted T.empty 1.0 1E308, T.addWeighted T.empty 2.0 1E308))
     in
       Harness.run ()
     end
