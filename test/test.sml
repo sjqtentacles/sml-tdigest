@@ -208,6 +208,28 @@ struct
       val () = checkInt "size at the smallest compression" (1, T.size (ofList 1 uniform))
       val () = check "size within an odd compression" (T.size (ofList 7 uniform) <= 7)
 
+      (* ------------------- repeated values -------------------------- *)
+      val () = section "values repeated many times"
+      (* i mod 10 for i < 5000: value j holds the ranks 500 j .. 500 (j + 1),
+         and the estimate must be j between its first and last sample *)
+      val digits = List.tabulate (5000, fn i => real (i mod 10))
+      fun exactDigits t =
+        List.all (fn (j, r) => Real.== (T.quantile t ((real (500 * j) + r) / 5000.0), real j))
+                 (List.concat (List.tabulate (10, fn j => [(j, 1.0), (j, 250.0), (j, 499.0)])))
+      val () = List.app
+                 (fn c => check ("10 values at compression " ^ Int.toString c ^ " are exact")
+                                (exactDigits (ofList c digits)))
+                 [10, 20, 100]
+      val () = check "10 values from merged digests are exact"
+                 (exactDigits (T.merge (ofList 20 (List.take (digits, 1700)),
+                                        ofList 100 (List.drop (digits, 1700)))))
+      (* 900 zeros, then 100 values above: the zeros must not be averaged *)
+      val zeros = List.tabulate (1000, fn i => if i mod 10 = 0 then real (i + 1) else 0.0)
+      val () = check "90% zeros: zero up to p = 0.899"
+                 (List.all (fn i => Real.== (T.quantile (ofList 20 zeros) (real i / 1000.0), 0.0))
+                           (List.tabulate (900, fn i => i)))
+      val () = check "the allowed centroids are used" (T.size (ofList 100 uniform) > 75)
+
       (* ------------------- merge ------------------------------------ *)
       val () = section "merge"
       fun parts k xs =      (* k interleaved parts *)
